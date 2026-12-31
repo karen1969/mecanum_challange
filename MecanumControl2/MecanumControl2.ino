@@ -1,5 +1,7 @@
+
 // ---------------- 모터 핀 ----------------
 // 바퀴 배치 (위에서 본 그림, 위쪽이 로봇 앞)
+// PWMA: 속도     DIRA1,DIRA2: 바퀴뱡향 설정하는 핀
 //    A(왼쪽 앞) ---- B(오른쪽 앞)
 //    C(왼쪽 뒤) ---- D(오른쪽 뒤)
 #define PWMA 12    // A 모터 속도 (PWM)
@@ -21,7 +23,7 @@
 
 // ---------------- 모터 한 개씩 움직이는 매크로 ----------------
 // do{ ... }while(0) : 여러 문장을 "한 문장"처럼 쓰게 해 주는 관용구
-//   FORWARD(pwm) : DIR1=LOW,  DIR2=HIGH → 앞으로, 속도 pwm(0~255)
+//   FORWARD(pwm) : 모터별 방향 핀 설정 → 앞으로, 속도 pwm(0~255)
 //   BACKOFF(pwm) : DIR1=HIGH, DIR2=LOW  → 뒤로
 //   STOP(x)      : DIR 둘 다 LOW, PWM 0 → 정지 (x는 쓰지 않음, 모양만 맞춤)
 #define MOTORA_FORWARD(pwm)    do{digitalWrite(DIRA1,HIGH); digitalWrite(DIRA2,LOW);analogWrite(PWMA,pwm);}while(0)
@@ -63,16 +65,20 @@
 // 통신 속도
 const unsigned long SERIAL_BAUD = 9600;
 
-int rotationAngle = 30;
-int Motor_PWM = 80;  // 지금 속도 (0~255)
+int turnLevel = 4;  // 0~12, default ratio 0.5
+int speedLevel = 1;
+
+//const float W = 20.0, L = 25.0; // cm: measure actual chassis
+//const float K = (W + L) / 2.0;
+
+int Motor_PWM = SPEED_PWM1;  // 지금 속도 (0~255)
 
 char preCmd = 'H';
 char curCmd = 'H';
-const unsigned long DRIVE_TIMEOUT_MS = 1000;
+const unsigned long DRIVE_TIMEOUT_MS = 4000;
 unsigned long lastSerialMotion = 0;
 HardwareSerial *drivePort = nullptr;  // USB Serial, Jetson Serial2 또는 HC-05 Serial3
 
-String cmdStr = "YUJMNTGBVFKHPZX12345CD";
 
 // ---------------- 로봇 전체 움직임 ----------------
 // 그림의 ↑ = 바퀴 앞으로, ↓ = 뒤로, = = 정지
@@ -167,7 +173,7 @@ void PIVOT_LEFT() {
 }
 
 //    ↑A-----B=
-//     |  ↺  |
+//     |  ↻  |
 //    ↑C-----D=
 void PIVOT_RIGHT() {
   MOTORA_FORWARD(Motor_PWM); MOTORB_STOP(Motor_PWM);
@@ -175,7 +181,7 @@ void PIVOT_RIGHT() {
 }
 
 //    ↓A-----B↑
-//     |  ↻  |
+//     |  ↺  |
 //    ↓C-----D↑
 void TURN_LEFT()   // 제자리 왼쪽(반시계) 회전 — 추가
 {
@@ -202,23 +208,38 @@ void STOP()      // 정지
   MOTORC_STOP(Motor_PWM); MOTORD_STOP(Motor_PWM);
 }
 
-// 좌회전
-void ADVANCE_LEFT()
-{
-  MOTORA_FORWARD(Motor_PWM - rotationAngle); MOTORB_FORWARD(Motor_PWM + rotationAngle);
-  MOTORC_FORWARD(Motor_PWM - rotationAngle); MOTORD_FORWARD(Motor_PWM + rotationAngle);
+// Signed PWM: negative means reverse, never pass negative to analogWrite.
+float getTurnRatio(int level) {
+  level = constrain(level, 0, 12);
+  return level <= 8 ? 1.0f - level / 8.0f : -(level - 8) / 4.0f;
 }
-
-// 우회전
-void ADVANCE_RIGHT()
-{
-  MOTORA_FORWARD(Motor_PWM + rotationAngle); MOTORB_FORWARD(Motor_PWM - rotationAngle);
-  MOTORC_FORWARD(Motor_PWM + rotationAngle); MOTORD_FORWARD(Motor_PWM - rotationAngle);
+void setLeftPWM(int pwm) {
+  pwm = constrain(pwm, -255, 255);
+  if (pwm > 0) { MOTORA_FORWARD(pwm); MOTORC_FORWARD(pwm); }
+  else if (pwm < 0) { MOTORA_BACKOFF(-pwm); MOTORC_BACKOFF(-pwm); }
+  else { MOTORA_STOP(0); MOTORC_STOP(0); }
 }
+void setRightPWM(int pwm) {
+  pwm = constrain(pwm, -255, 255);
+  if (pwm > 0) { MOTORB_FORWARD(pwm); MOTORD_FORWARD(pwm); }
+  else if (pwm < 0) { MOTORB_BACKOFF(-pwm); MOTORD_BACKOFF(-pwm); }
+  else { MOTORB_STOP(0); MOTORD_STOP(0); }
+}
+void drive(int speed, int turn) {
+  speed = constrain(speed, 0, 5);
+  turn = constrain(turn, -12, 12);
+  int base = speed * 50;
+  int inner = round(base * getTurnRatio(abs(turn)));
+  setLeftPWM(turn > 0 ? inner : base);
+  setRightPWM(turn < 0 ? inner : base);
+}
+void ADVANCE_LEFT() { drive(speedLevel, turnLevel); }
+void ADVANCE_RIGHT() { drive(speedLevel, -turnLevel); }
 
 // 디버깅용 현재 상태 출력
 void printStatus(){
   M_LOG("PWM: "); M_LOG(Motor_PWM); M_LOG("\r\n");
+  M_LOG("TURN LEVEL: "); M_LOG(turnLevel); M_LOG("\r\n");
   M_LOG("CMD: "); M_LOG(curCmd); M_LOG("\r\n");
 }
 
@@ -233,18 +254,6 @@ void cmdProcess(char Uart_Data) {
   // 소문자이면 대문자로 변환
   if(Uart_Data >= 'a' && Uart_Data <= 'z') {
     Uart_Data -= 32;
-  }
-
-  // 이전 명령과 같아도 리턴
-  if( preCmd == Uart_Data) {
-    M_LOG("eq\r\n");
-    return;
-  }
-
-  // 유효한 명령인지 체크
-  if (cmdStr.indexOf(Uart_Data) < 0 ) {
-    M_LOG("UNknown command\r\n");
-    return;
   }
 
   switch (Uart_Data)
@@ -264,11 +273,11 @@ void cmdProcess(char Uart_Data) {
     case 'X':  ADVANCE_RIGHT();  M_LOG("Turn right!\r\n"); break;
     case 'Z':  ADVANCE_LEFT();  M_LOG("Turn left!\r\n");   break;
     case 'H':  STOP();        M_LOG("Stop!\r\n");          break;
-    case '1':  Motor_PWM = SPEED_PWM1; M_LOG("PWM1\r\n");  break;
-    case '2':  Motor_PWM = SPEED_PWM2; M_LOG("PWM2\r\n");  break;
-    case '3':  Motor_PWM = SPEED_PWM3; M_LOG("PWM3\r\n");  break;
-    case '4':  Motor_PWM = SPEED_PWM4; M_LOG("PWM4\r\n");  break;
-    case '5':  Motor_PWM = SPEED_PWM5; M_LOG("PWM5\r\n");  break;
+    case '1':  speedLevel = 1; Motor_PWM = SPEED_PWM1; M_LOG("PWM1\r\n");  break;
+    case '2':  speedLevel = 2; Motor_PWM = SPEED_PWM2; M_LOG("PWM2\r\n");  break;
+    case '3':  speedLevel = 3; Motor_PWM = SPEED_PWM3; M_LOG("PWM3\r\n");  break;
+    case '4':  speedLevel = 4; Motor_PWM = SPEED_PWM4; M_LOG("PWM4\r\n");  break;
+    case '5':  speedLevel = 5; Motor_PWM = SPEED_PWM5; M_LOG("PWM5\r\n");  break;
     case 'P':  printStatus();  break;
     default : break;
   }
@@ -278,6 +287,10 @@ void cmdProcess(char Uart_Data) {
 void UART_Control(HardwareSerial &port)
 {
   static HardwareSerial *lanePort = nullptr;
+  static HardwareSerial *settingPort = nullptr;
+  static int digits = 0, value = 0;
+  static unsigned long settingTime = 0;
+  if (settingPort && millis() - settingTime >= 500) settingPort = nullptr;
   char Uart_Data = 0;
   // 수신 버퍼에 데이터가 있으면 한 번에 한 글자만 처리한다.
   if (port.available())
@@ -290,6 +303,7 @@ void UART_Control(HardwareSerial &port)
         port.println(F("BUSY"));
         return;
       }
+      settingPort = nullptr;
       lanePort = &port;
     }
     // 현재 제어 포트에서 보낸 구버전 정지 명령(~)을 H로 변환한다.
@@ -315,7 +329,9 @@ void UART_Control(HardwareSerial &port)
         if (drivePort) {
           port.println(F("COM2 BUSY"));
         } else {
+          settingPort = nullptr;
           lanePort = &port;
+          speedLevel = 1;
           Motor_PWM = SPEED_PWM1;
           port.println(F("COM2 AUTO"));
         }
@@ -324,6 +340,7 @@ void UART_Control(HardwareSerial &port)
     }
     // 모든 포트의 정지 명령(H)을 우선 처리하고 주행 상태를 초기화한다.
     if (Uart_Data == 'H') {
+      settingPort = nullptr;
       STOP();
       drivePort = nullptr;
       preCmd = curCmd = 'H';
@@ -338,26 +355,49 @@ void UART_Control(HardwareSerial &port)
       if (&port == &Serial2) port.println(F("COM2 BUSY"));
       return;
     }
-    // 주행 명령은 같은 문자가 반복돼도 타임아웃 기준 시각과 주행 포트를 갱신한다.
+    // R followed by exactly two digits (00~12). Stop always has priority.
+    if (Uart_Data == 'R') {
+      settingPort = &port; digits = 0; value = 0; settingTime = millis();
+      return;
+    }
+    if (settingPort == &port) {
+      if (Uart_Data >= '0' && Uart_Data <= '9') {
+        value = value * 10 + Uart_Data - '0';
+        if (++digits == 2) {
+          settingPort = nullptr;
+          if (value <= 12) {
+            turnLevel = value;
+            port.print(F("TURN LEVEL=")); port.println(turnLevel);
+            if (drivePort == &port && (curCmd == 'Z' || curCmd == 'X')) cmdProcess(curCmd);
+          } else port.println(F("ERR TURN LEVEL"));
+        }
+        return;
+      }
+      settingPort = nullptr;
+      port.println(F("ERR TURN FORMAT"));
+      return;
+    }
     if (motion) {
       lastSerialMotion = millis();
       drivePort = &port;
       curCmd = Uart_Data;
-    }
-    cmdProcess(Uart_Data);
-    // COM2 주행 명령이 바뀌면 처리한 명령과 설정 PWM을 회신한다. 실제 회전 속도는 아니다.
-    if (&port == &Serial2 && drivePort == &port && curCmd == Uart_Data && preCmd != curCmd) {
-      port.print(F("COM2 ACK "));
-      port.print(curCmd);
-      port.print(F(" PWM="));
-      port.println(Motor_PWM);
+      if (preCmd != curCmd) {
+        cmdProcess(curCmd);
+        if (&port == &Serial2) {
+          port.print(F("COM2 ACK ")); port.print(curCmd);
+          port.print(F(" PWM=")); port.println(Motor_PWM);
+        }
+      }
+      preCmd = curCmd;
+    } else if (Uart_Data >= '1' && Uart_Data <= '5') {
+      cmdProcess(Uart_Data);
+      if (drivePort == &port) cmdProcess(curCmd);
+    } else if (Uart_Data == 'P') {
+      cmdProcess(Uart_Data);
+      port.print(F("PWM=")); port.print(Motor_PWM);
+      port.print(F(" TURN LEVEL=")); port.println(turnLevel);
     }
 
-    // 속도 설정이 바뀌면 직전 명령을 다시 실행해 새 PWM을 적용한다.
-    if(Uart_Data =='L'  || Uart_Data == 'M' || ( Uart_Data >= '1' && Uart_Data <= '5') ) {
-      cmdProcess(preCmd);
-    }
-    preCmd = Uart_Data;
   }
 }
 
