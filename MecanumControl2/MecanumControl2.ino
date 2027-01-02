@@ -75,7 +75,7 @@ int Motor_PWM = SPEED_PWM1;  // 지금 속도 (0~255)
 
 char preCmd = 'H';
 char curCmd = 'H';
-const unsigned long DRIVE_TIMEOUT_MS = 4000;
+const unsigned long DRIVE_TIMEOUT_MS = 1000;
 unsigned long lastSerialMotion = 0;
 HardwareSerial *drivePort = nullptr;  // USB Serial, Jetson Serial2 또는 HC-05 Serial3
 
